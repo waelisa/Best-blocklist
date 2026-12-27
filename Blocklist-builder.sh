@@ -3,8 +3,7 @@
 #############################################################################################################################
 #
 # Wael Isa - www.wael.name
-# P2P Blocklist - Pro Edition v1.2.0
-# Build Date: 27-12-2026
+# P2P Blocklist - Pro Edition v1.2.1
 #
 # ██╗    ██╗ █████╗ ███████╗██╗         ██╗███████╗ █████╗
 # ██║    ██║██╔══██╗██╔════╝██║         ██║██╔════╝██╔══██╗
@@ -13,13 +12,12 @@
 # ╚███╔███╔╝██║  ██║███████╗███████╗    ██║███████║██║  ██║
 # ╚══╝╚══╝ ╚═╝  ╚═╝╚══════╝╚══════╝    ╚═╝╚══════╝╚═╝  ╚═╝
 #
-# P2P Blocklist - Pro Edition v1.2.0
+# P2P Blocklist - Pro Edition v1.2.1
 #
-# Improvements in v1.2.0:
-#   • Parallel download engine (faster)
-#   • Added --dry-run mode (safe testing)
-#   • Robust trap-based cleanup (no junk files)
-#   • Improved data integrity for count passing
+# Improvements in v1.2.1:
+#   • Banner now appears before Step 1
+#   • ASCII header date is now dynamic
+#   • Explicitly deletes old build files before starting new build
 #
 # "Keep sharing, have fun, and stay safe!" - Wael Isa
 # https://github.com/waelisa/Best-blocklist
@@ -61,7 +59,7 @@ TEMP_COUNT_FILE="${WORK_DIR}/.count.tmp"
 DRY_RUN=false
 
 PARALLEL_JOBS=3
-SCRIPT_VERSION="1.2.0"
+SCRIPT_VERSION="1.2.1"
 
 # Transmission paths
 TRANSMISSION_PATHS=(
@@ -105,14 +103,12 @@ detect_distro() {
     else echo "unknown"; fi
 }
 
-# Automatic Cleanup on exit/interrupt
+# Cleanup on exit/interrupt
 cleanup() {
     local exit_code=$?
     if [[ $exit_code -ne 0 ]]; then
         print_error "Script interrupted or failed (Code: $exit_code). Cleaning up..."
     fi
-    # If not dry run, we clean up the work dir. 
-    # (Optional: remove 'rm -rf "$WORK_DIR"' if you want to keep logs after failure)
     [[ "$DRY_RUN" == "false" ]] && rm -rf "$WORK_DIR" 2>/dev/null
     exit $exit_code
 }
@@ -154,8 +150,6 @@ download_source_single() {
     local name="$1"
     local url="$2"
     local output_file="$3"
-    
-    # We use a temp file for the name to avoid stdout pollution
     if curl -fsSL --connect-timeout 15 --max-time 60 --retry 3 "$url" -o "$output_file"; then
         if LC_ALL=C file "$output_file" | grep -q "gzip compressed"; then
             gunzip -c "$output_file" > "${output_file}.tmp" && mv "${output_file}.tmp" "$output_file"
@@ -178,28 +172,16 @@ download_sources() {
     for name in "${!SOURCES[@]}"; do
         local url="${SOURCES[$name]}"
         local cache_file="${CACHE_DIR}/${name//[^A-Za-z0-9_.-]/_}.dat"
-        
-        # Start background download
-        (
-            if download_source_single "$name" "$url" "$cache_file"; then
-                exit 0
-            else
-                exit 1
-            fi
-        ) &
+        ( download_source_single "$name" "$url" "$cache_file" ) &
         pids+=($!)
         ((count++))
     done
 
-    # Wait for all background processes
     local failed=0
     for pid in "${pids[@]}"; do
-        if ! wait "$pid"; then
-            ((failed++))
-        fi
+        if ! wait "$pid"; then ((failed++)); fi
     done
 
-    # Merge all downloaded .dat files into TEMP_RAW
     for f in "$CACHE_DIR"/*.dat; do
         [ -e "$f" ] && cat "$f" >> "$TEMP_RAW"
     done
@@ -221,7 +203,6 @@ clean_and_merge() {
     print_info "Processing and merging IP ranges..."
     local temp_processed="${WORK_DIR}/processed.tmp"
 
-    # 1. Extract and Convert (using User's optimized awk)
     awk '
     function ip2dec(ip) {
         split(ip, a, ".")
@@ -244,7 +225,6 @@ clean_and_merge() {
 
     local range_count=$(wc -l < "$temp_processed")
 
-    # 2. Merge overlapping ranges
     awk -F',' '
     function dec2ip(d) { return sprintf("%d.%d.%d.%d", d/16777216%256, d/65536%256, d/256%256, d%256) }
     NR==1 { n=$1; s=$2; e=$3; next }
@@ -256,7 +236,6 @@ clean_and_merge() {
     local savings=$((range_count - final_count))
     local efficiency=$((range_count > 0 ? (savings * 100 / range_count) : 0))
 
-    # Save stats
     cat > "$stats_file" << EOF
 Raw ranges extracted: $range_count
 Final merged ranges: $final_count
@@ -264,9 +243,7 @@ Reduction: $savings entries ($efficiency%)
 Unique source names: $(awk -F':' '{print $1}' "$output_file" | sort -u | wc -l)
 EOF
 
-    # Save count to a file for the caller (Robustness improvement)
     echo "$final_count" > "$TEMP_COUNT_FILE"
-
     rm -f "$temp_processed"
     print_success "Cleaned: $(format_number $final_count) entries ($efficiency% reduction)"
 }
@@ -307,7 +284,12 @@ build_blocklist() {
     [[ "$DRY_RUN" == "true" ]] && print_warning "--- DRY RUN MODE: NO FILES WILL BE DEPLOYED ---"
 
     find_transmission_dir
-    [[ "$DRY_RUN" == "false" ]] && mkdir -p "$WORK_DIR" "$CACHE_DIR"
+    
+    if [ "$DRY_RUN" == "false" ]; then
+        print_info "Cleaning old build files..."
+        rm -f "$FINAL_LIST" "$FINAL_PLAIN" "$FINAL_ZIP" 2>/dev/null
+        mkdir -p "$WORK_DIR" "$CACHE_DIR"
+    fi
 
     download_sources
 
@@ -317,7 +299,6 @@ build_blocklist() {
 
     print_step "5" "Cleaning and merging ranges..."
     local temp_clean="${WORK_DIR}/cleaned.tmp"
-    
     clean_and_merge "$TEMP_RAW" "$temp_clean" "$STATS_FILE"
     local cleaned_count=$(cat "$TEMP_COUNT_FILE")
 
@@ -327,19 +308,15 @@ build_blocklist() {
         create_header "$FINAL_LIST" "$cleaned_count"
         cat "$temp_clean" >> "$FINAL_LIST"
 
-        # Deploy
         cp "$FINAL_LIST" "$FINAL_PLAIN"
         
-        # Transmission Deployment
         local trans_target="${TRANSMISSION_BLOCKLIST_DIR}/${FINAL_LIST_NAME}"
         cp "$FINAL_LIST" "${trans_target}.tmp" 2>/dev/null && mv "${trans_target}.tmp" "$trans_target" 2>/dev/null
         
-        # Zip
         if command -v zip &>/dev/null; then
             (cd "$WORK_DIR" && zip -q "$FINAL_ZIP" "$FINAL_LIST_NAME")
         fi
         
-        # Update Transmission if running
         if command -v transmission-remote &>/dev/null && transmission-remote -si &>/dev/null; then
             transmission-remote --blocklist-update &>/dev/null && print_success "Transmission updated"
         fi
@@ -350,8 +327,6 @@ build_blocklist() {
     fi
 
     local elapsed=$(($(date +%s) - start_time))
-    
-    # Show statistics
     if [ -f "$STATS_FILE" ]; then
         echo ""
         print_header "📊 Build Statistics"
@@ -376,7 +351,26 @@ show_help() {
 # ENTRY POINT
 # ============================================================================
 
+print_banner() {
+    echo -e "${CYAN}"
+    # Note: Removed quotes from EOF to allow $(date) to expand inside the banner
+    cat << EOF
+██╗    ██╗ █████╗ ███████╗██╗         ██╗███████╗ █████╗
+██║    ██║██╔══██╗██╔════╝██║         ██║██╔════╝██╔══██╗
+██║ █╗ ██║███████║█████╗  ██║         ██║███████╗███████║
+██║███╗██║██╔══██║██╔══╝  ██║         ██║╚════██║██╔══██║
+╚███╔███╔╝██║  ██║███████╗███████╗    ██║███████║██║  ██║
+ ╚══╝╚══╝ ╚═╝  ╚═╝╚══════╝╚══════╝    ╚═╝╚══════╝╚═╝  ╚═╝
+EOF
+    echo -e "${GREEN}         P2P Blocklist v$SCRIPT_VERSION - Pro Edition${NC}"
+    echo -e "${CYAN}════════════════════════════════════════════════════════════════════${NC}"
+    echo -e "${DIM}  Build Date: $(date '+%Y-%m-%d')${NC}\n"
+}
+
 main() {
+    # 1. SHOW BANNER FIRST
+    print_banner
+
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -h|--help) show_help; exit 0 ;;
@@ -391,6 +385,7 @@ main() {
         shift
     done
 
+    # 2. START STEPS
     check_dependencies
     build_blocklist
 }
